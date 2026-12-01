@@ -1,0 +1,2412 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>SVG 编辑器 (SVG.js)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #2a2a2a; color: #eee; overflow: hidden; }
+  #app { display: flex; height: 100vh; }
+  #toolbar { width: 128px; background: #1e1e1e; padding: 12px; overflow-y: auto; flex-shrink: 0; }
+  #canvas-wrap { flex: 1; background: #333; overflow: auto; padding: 20px; box-sizing: border-box; position: relative; }
+  #canvas-wrap > svg { display: block; margin: 0 auto; }
+  #canvas-wrap.panning { cursor: grabbing !important; }
+  #canvas-wrap.panning > svg { cursor: grabbing !important; }
+
+  /* ===== 面板拖拽分隔条 ===== */
+  .resizer {
+    width: 6px;
+    flex-shrink: 0;
+    background: #151515;
+    cursor: col-resize;
+    position: relative;
+    z-index: 20;
+    touch-action: none;
+    transition: background .15s;
+  }
+  .resizer::after {
+    content: '';
+    position: absolute;
+    top: 50%; left: 50%;
+    width: 2px; height: 44px;
+    transform: translate(-50%, -50%);
+    background: #3a3a3a;
+    border-radius: 1px;
+    transition: background .15s;
+  }
+  .resizer:hover, .resizer.dragging { background: #40BF4D; }
+  .resizer:hover::after, .resizer.dragging::after { background: rgba(0,0,0,.45); }
+
+  #inspector {
+    width: 128px;
+    background: #1e1e1e;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #inspector-tabs {
+    display: flex;
+    flex-shrink: 0;
+    background: #181818;
+    border-bottom: 1px solid #333;
+  }
+  #inspector-tabs .tab-btn {
+    flex: 1;
+    margin: 0;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    text-align: center;
+    padding: 10px;
+    background: transparent;
+    color: #888;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+  }
+  #inspector-tabs .tab-btn:hover { background: #1f1f1f; color: #ccc; }
+  #inspector-tabs .tab-btn.active {
+    color: #fff;
+    border-bottom-color: #40BF4D;
+    background: #1e1e1e;
+    font-weight: 600;
+  }
+  .tab-content { display: none; flex: 1; overflow-y: auto; padding: 12px; }
+  .tab-content.active { display: block; }
+  #tab-code.active { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+
+  button { display: block; width: 100%; padding: 7px; margin-bottom: 4px; background: #3a3a3a; color: #eee; border: 1px solid #555; border-radius: 4px; cursor: pointer; font-size: 13px; text-align: left; }
+  button:hover { background: #4a4a4a; }
+  button.active { background: #40BF4D; color: #000; border-color: #40BF4D; font-weight: 600; }
+  button.sym-on { background: #ff9800; color: #000; border-color: #ff9800; font-weight: 600; }
+  button.small { font-size: 11px; padding: 5px; }
+  button.mini  { font-size: 11px; padding: 5px 4px; margin: 0; text-align: center; flex: 1; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  h3 { margin: 12px 0 4px; font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 1px; }
+  h3:first-child { margin-top: 0; }
+  label { display: block; margin: 8px 0 3px; font-size: 12px; color: #aaa; }
+  select { width: 100%; padding: 5px; background: #2a2a2a; color: #eee; border: 1px solid #555; border-radius: 3px; font-size: 12px; }
+  input[type="color"] { width: 100%; height: 30px; border: 1px solid #555; background: transparent; cursor: pointer; border-radius: 4px; }
+  input[type="number"] { width: 100%; padding: 5px; background: #2a2a2a; color: #eee; border: 1px solid #555; border-radius: 3px; font-size: 12px; }
+  input[type="text"] { width: 100%; padding: 5px; background: #2a2a2a; color: #eee; border: 1px solid #555; border-radius: 3px; font-size: 12px; }
+  input[type="range"] { width: 100%; }
+  .row { display: flex; gap: 4px; margin: 3px 0; align-items: center; }
+  .row .idx { width: 20px; color: #666; font-size: 11px; text-align: center; }
+  .row input { flex: 1; min-width: 0; }
+  .row .del { width: 22px; padding: 2px 0; background: #6a2a2a; border-color: #8a3a3a; text-align: center; font-size: 11px; }
+  .row .sep { color: #666; font-size: 12px; padding: 0 2px; }
+  .hint { font-size: 11px; color: #666; line-height: 1.6; margin-top: 10px; }
+  .hint b { color: #888; }
+  .node-header { font-size: 11px; color: #666; margin-top: 6px; }
+
+  .color-input-row { display: flex; gap: 4px; align-items: stretch; }
+  .color-input-row input[type="color"] { width: 42px; flex-shrink: 0; padding: 0; height: 30px; }
+  .color-input-row input[type="text"] {
+    flex: 1; min-width: 0; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    text-transform: lowercase; letter-spacing: 0.5px;
+  }
+  .color-btns { display: flex; gap: 4px; margin-top: 5px; }
+  .color-btns button { flex: 1; }
+
+  #svg-code {
+    flex: 1;
+    width: 100%;
+    padding: 10px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 10px;
+    line-height: 1.55;
+    background: #141414;
+    color: #c8c8c8;
+    border: none;
+    resize: none;
+    outline: none;
+    white-space: pre;
+    overflow: auto;
+    tab-size: 2;
+  }
+  #svg-code:focus {
+    background: #101010;
+    color: #e0e0e0;
+    box-shadow: inset 0 0 0 1px #40BF4D;
+  }
+  #svg-code.error {
+    box-shadow: inset 0 0 0 1px #e53935;
+  }
+  #tab-code .comment-hint {
+    padding: 6px 10px;
+    font-size: 10px;
+    color: #666;
+    background: #181818;
+    border-top: 1px solid #282828;
+    flex-shrink: 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #tab-code .comment-hint code {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    background: #222;
+    padding: 1px 4px;
+    border-radius: 2px;
+    color: #999;
+  }
+  #code-status { color: #888; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  #code-status.ok { color: #40BF4D; }
+  #code-status.err { color: #e53935; }
+  #code-status.syncing { color: #ff9800; }
+
+  body.resizing { cursor: col-resize !important; user-select: none; }
+  body.resizing * { cursor: col-resize !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="toolbar">
+    <h3>工具</h3>
+    <button data-tool="select" class="active">选择 / 编辑</button>
+    <button data-tool="rect">矩形</button>
+    <button data-tool="circle">圆形</button>
+    <button data-tool="ellipse">椭圆</button>
+    <button data-tool="line">线段</button>
+    <button data-tool="curve">弧线</button>
+    <button data-tool="polygon">多边形</button>
+    <button data-tool="fit">拟合形</button>
+    <button data-tool="polyline">折线</button>
+    <button data-tool="path">曲线</button>
+
+    <h3>画布</h3>
+    <label>自定义尺寸（宽 × 高）</label>
+    <div class="row">
+      <input type="number" id="canvas-w" value="128" min="1" max="4096" step="1">
+      <span class="sep">×</span>
+      <input type="number" id="canvas-h" value="128" min="1" max="4096" step="1">
+    </div>
+    <label>预设尺寸</label>
+    <select id="canvas-size">
+      <option value="16x16">16 × 16</option>
+      <option value="32x32">32 × 32</option>
+      <option value="64x64">64 × 64</option>
+      <option value="128x128" selected>128 × 128</option>
+      <option value="256x256">256 × 256</option>
+      <option value="512x512">512 × 512</option>
+      <option value="16x64">16 × 64</option>
+      <option value="64x16">64 × 16</option>
+      <option value="32x128">32 × 128</option>
+      <option value="128x32">128 × 32</option>
+      <option value="custom">自定义…</option>
+    </select>
+    <label>视图缩放 <span style="color:#555;">(Ctrl + 滚轮)</span></label>
+    <select id="canvas-zoom">
+      <option value="0.25">25%</option>
+      <option value="0.5">50%</option>
+      <option value="0.75">75%</option>
+      <option value="1" selected>100%</option>
+      <option value="1.5">150%</option>
+      <option value="2">200%</option>
+      <option value="3">300%</option>
+      <option value="4">400%</option>
+    </select>
+    <button id="btn-zoom-reset" class="small">重置视图</button>
+    <label>网格间距</label>
+    <select id="grid-step">
+      <option value="1">1</option>
+      <option value="2">2</option>
+      <option value="4">4</option>
+      <option value="8">8</option>
+      <option value="16" selected>16</option>
+      <option value="32">32</option>
+      <option value="64">64</option>
+    </select>
+    <label>吸附步长</label>
+    <input type="number" id="snap" value="1" min="1" max="32" step="1">
+
+    <h3>对称模式</h3>
+    <button id="sym-v" class="small">垂直对称：关</button>
+    <button id="sym-h" class="small">水平对称：关</button>
+    <button id="btn-apply-sym" class="small">应用到所有图形</button>
+
+    <h3>背景</h3>
+    <button id="btn-bg-import" class="small">导入背景图 (PNG/WebP…)</button>
+    <button id="btn-bg-clear" class="small">清除背景</button>
+    <button id="btn-bg-flip-x" class="small">水平翻转（左右）：关</button>
+    <button id="btn-bg-flip-y" class="small">垂直翻转（上下）：关</button>
+    <input type="file" id="bg-input" accept="image/*" style="display:none">
+
+    <h3>操作</h3>
+    <button id="btn-delete">删除选中</button>
+    <button id="btn-clear">清空所有</button>
+    <button id="btn-export">导出 SVG</button>
+    <button id="btn-import">导入 SVG</button>
+    <input type="file" id="file-input" accept=".svg" style="display:none">
+
+    <div class="hint">
+      <b>线段</b>：拖拽绘制两点间的直线<br>
+      <b>弧线</b>：点击起点，拖到终点释放<br>
+      <b>多边形 / 折线 / 拟合形</b>：点击添加点<br>
+      Enter / 右键：完成<br>
+      Backspace：撤销上一点<br>
+      <b>拟合形</b>：多段贝塞尔曲线围成的闭合图形<br>
+      <b>曲线</b>：点击加点，拖动拉手柄<br>
+      点首个锚点闭合<br>
+      <b>视图</b>：<b>Ctrl + 左键拖拽</b>平移画布<br>
+      <b>缩放</b>：<b>Ctrl + 滚轮</b>缩放画布<br>
+      <b>面板</b>：拖动两侧分隔条调整宽度<br>
+      <b>SVG 代码</b>：支持 &lt;g&gt; 嵌套、id、&lt;use&gt;、&lt;defs&gt;、&lt;animateTransform&gt;<br>
+      停止输入 0.5 秒后画布自动同步<br>
+      <b>注释</b>：按元素位置原样保留
+    </div>
+  </div>
+
+  <div class="resizer" id="resizer-left" title="拖动调整工具栏宽度（双击复位）"></div>
+
+  <div id="canvas-wrap"></div>
+
+  <div class="resizer" id="resizer-right" title="拖动调整属性面板宽度（双击复位）"></div>
+
+  <div id="inspector">
+    <div id="inspector-tabs">
+      <button class="tab-btn active" data-tab="props">属性</button>
+      <button class="tab-btn" data-tab="code">SVG 代码</button>
+    </div>
+
+    <div class="tab-content active" id="tab-props">
+      <h3>样式</h3>
+      <label>填充 / 线条颜色</label>
+      <div class="color-input-row">
+        <input type="color" id="fill" value="#40bf4d">
+        <input type="text" id="fill-code" value="#40bf4d" maxlength="7" spellcheck="false">
+      </div>
+      <div class="color-btns">
+        <button id="btn-copy-color" class="mini" title="复制当前颜色">复制</button>
+        <button id="btn-paste-color" class="mini" title="粘贴颜色到选中图形">粘贴</button>
+      </div>
+      <div class="color-btns">
+        <button id="btn-pick-color" class="mini" title="点击画布从背景图吸取颜色">吸取背景色</button>
+      </div>
+      <label>不透明度</label>
+      <input type="range" id="opacity" min="0" max="1" step="0.05" value="1">
+
+      <h3>图层顺序</h3>
+      <div class="color-btns">
+        <button id="btn-layer-front" class="mini" title="移到最前">置顶</button>
+        <button id="btn-layer-up" class="mini" title="上移一层">↑</button>
+        <button id="btn-layer-down" class="mini" title="下移一层">↓</button>
+        <button id="btn-layer-back" class="mini" title="移到最后">置底</button>
+      </div>
+
+      <h3>轴对称操作</h3>
+      <button id="btn-mirror-v" class="small">垂直镜像当前图形</button>
+      <button id="btn-mirror-h" class="small">水平镜像当前图形</button>
+
+      <h3>属性 / 顶点</h3>
+      <div id="props"></div>
+    </div>
+
+    <div class="tab-content" id="tab-code">
+      <textarea id="svg-code" spellcheck="false" placeholder="在此编辑 SVG 代码..."></textarea>
+      <div class="comment-hint">
+        <span>编辑后 0.5 秒自动同步到画布</span>
+        <span id="code-status" class="ok">已同步</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@svgdotjs/svg.js@3.2.0/dist/svg.min.js"></script>
+<script>
+(() => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SHAPE_TAGS = ['rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'path'];
+  // 原样保留、不递归解析的容器标签
+  const RAW_CONTAINERS = ['defs', 'symbol', 'marker', 'clipPath', 'mask', 'pattern',
+                          'linearGradient', 'radialGradient', 'filter', 'style', 'script', 'title', 'desc'];
+
+  // 缩放级别（与下拉框一致）
+  const ZOOM_LEVELS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+
+  const state = {
+    w: 128,               // 画布宽
+    h: 128,               // 画布高
+    gridStep: 16,
+    zoom: 1,
+    tool: 'select',
+    snap: 1,
+    fill: '#40bf4d',
+    opacity: 1,
+    shapes: [],
+    selectedId: -1,
+    nextId: 1,
+    drawingPoints: [],
+    drawingPath: null,
+    curveDraft: null,
+    drag: null,
+    mouse: null,
+    clipColor: null,
+    symmetry: { v: false, h: false },
+    bgEl: null,
+    bgImg: null,
+    bgCanvas: null,
+    bgCtx: null,
+    bgFrameEl: null,
+    bgFlipX: false,
+    bgFlipY: false,
+    pickingColor: false,
+    codeDirty: false,
+    codeApplying: false,
+    codeInputTimer: null,
+    lastErrorMsg: '',
+  };
+
+  const BASE_PX = 640;   // 100% 时较长边的显示像素
+
+  const draw = SVG().addTo('#canvas-wrap').size(BASE_PX, BASE_PX);
+  draw.viewbox(0, 0, state.w, state.h);
+  draw.style('background', '#ffffff');
+  draw.node.id = 'main-svg';
+
+  // 编辑器图层（序列化时会被跳过）
+  const bgLayer      = draw.group().attr('data-editor-layer', 'bg');
+  const gridLayer    = draw.group().attr('data-editor-layer', 'grid');
+  const previewLayer = draw.group().attr('data-editor-layer', 'preview');
+  const handlesLayer = draw.group().attr('data-editor-layer', 'handles');
+
+  bgLayer.attr('pointer-events', 'none');
+  gridLayer.attr('pointer-events', 'none');
+  previewLayer.attr('pointer-events', 'none');
+
+  const svgNode = draw.node;
+  const canvasWrap = document.getElementById('canvas-wrap');
+  const svgCodeEl = document.getElementById('svg-code');
+  const codeStatusEl = document.getElementById('code-status');
+
+  // ===== 颜色工具 =====
+  function normalizeColor(c) {
+    if (!c) return '#000000';
+    c = String(c).trim();
+    if (c.startsWith('#')) {
+      if (c.length === 4) return ('#' + c[1]+c[1] + c[2]+c[2] + c[3]+c[3]).toLowerCase();
+      return c.toLowerCase();
+    }
+    const m = c.match(/rgba?\(([^)]+)\)/i);
+    if (m) {
+      const parts = m[1].split(',').map(s => parseFloat(s.trim()));
+      return '#' + [Math.round(parts[0]), Math.round(parts[1]), Math.round(parts[2])]
+        .map(v => v.toString(16).padStart(2, '0')).join('');
+    }
+    return '#000000';
+  }
+
+  function syncColorUI() {
+    const shape = getShape(state.selectedId);
+    const c = shape ? normalizeColor(getShapeColor(shape)) : state.fill;
+    document.getElementById('fill').value = c;
+    document.getElementById('fill-code').value = c;
+  }
+
+  function setFill(hex) {
+    state.fill = normalizeColor(hex);
+    document.getElementById('fill').value = state.fill;
+    document.getElementById('fill-code').value = state.fill;
+  }
+
+  // ===== 画布显示尺寸（保持宽高比）=====
+  function updateCanvasDisplaySize() {
+    const ratio = state.w / state.h;
+    let dispW, dispH;
+    if (ratio >= 1) {
+      dispW = BASE_PX;
+      dispH = BASE_PX / ratio;
+    } else {
+      dispH = BASE_PX;
+      dispW = BASE_PX * ratio;
+    }
+    const px = Math.max(1, Math.round(dispW * state.zoom));
+    const py = Math.max(1, Math.round(dispH * state.zoom));
+    draw.size(px, py);
+  }
+
+  // ===== 网格 =====
+  function renderGrid() {
+    gridLayer.clear();
+    const W = state.w, H = state.h;
+    const step = state.gridStep;
+    const baseColor = step <= 1 ? '#f5f5f5' : step <= 2 ? '#f0f0f0' : '#e5e5e5';
+    const baseW = step <= 2 ? 0.08 : 0.15;
+
+    const styleFor = (pos, max) => {
+      if (pos === 0 || pos >= max) return { color: '#999', width: 0.5 };
+      if (Math.abs(pos - max / 2) < 1e-6) return { color: '#bbb', width: 0.35 };
+      return { color: baseColor, width: baseW };
+    };
+
+    const xs = [];
+    for (let x = 0; x < W; x += step) xs.push(x);
+    xs.push(W);
+    const ys = [];
+    for (let y = 0; y < H; y += step) ys.push(y);
+    ys.push(H);
+
+    xs.forEach(x => { gridLayer.line(x, 0, x, H).stroke(styleFor(x, W)); });
+    ys.forEach(y => { gridLayer.line(0, y, W, y).stroke(styleFor(y, H)); });
+
+    if (state.symmetry.v) gridLayer.line(W / 2, 0, W / 2, H).stroke({ color: '#ff9800', width: 0.4, dasharray: '2 1.5' });
+    if (state.symmetry.h) gridLayer.line(0, H / 2, W, H / 2).stroke({ color: '#ff9800', width: 0.4, dasharray: '2 1.5' });
+  }
+  renderGrid();
+
+  // ===== 通用工具 =====
+  function snapVal(v, max) {
+    const s = state.snap;
+    return Math.max(0, Math.min(max, Math.round(v / s) * s));
+  }
+  function getMouse(e) {
+    const r = svgNode.getBoundingClientRect();
+    return {
+      x: snapVal((e.clientX - r.left) * (state.w / r.width), state.w),
+      y: snapVal((e.clientY - r.top)  * (state.h / r.height), state.h),
+    };
+  }
+  function getShape(id) { return state.shapes.find(s => s.id === id); }
+
+  function getShapeColor(shape) {
+    if (!shape) return null;
+    const n = shape.node;
+    const fill = n.attr('fill');
+    const stroke = n.attr('stroke');
+    if (fill === 'none' || (fill == null && stroke)) return stroke || '#000';
+    return fill || '#000';
+  }
+
+  function applyColorToShape(shape, color) {
+    if (!shape) return;
+    const n = shape.node;
+    const fill = n.attr('fill');
+    if (fill === 'none') {
+      n.attr('stroke', color);
+    } else {
+      n.attr('fill', color);
+    }
+  }
+
+  // ===== 路径工具 =====
+  function nodesToPathD(nodes, closed) {
+    if (!nodes || !nodes.length) return '';
+    let d = `M ${fmt(nodes[0].x)} ${fmt(nodes[0].y)}`;
+    for (let i = 1; i < nodes.length; i++) {
+      const a = nodes[i - 1], b = nodes[i];
+      if (a.out || b.in) {
+        const c1 = a.out || { x: a.x, y: a.y };
+        const c2 = b.in  || { x: b.x, y: b.y };
+        d += ` C ${fmt(c1.x)} ${fmt(c1.y)} ${fmt(c2.x)} ${fmt(c2.y)} ${fmt(b.x)} ${fmt(b.y)}`;
+      } else {
+        d += ` L ${fmt(b.x)} ${fmt(b.y)}`;
+      }
+    }
+    if (closed) {
+      const last = nodes[nodes.length - 1], first = nodes[0];
+      if (last.out || first.in) {
+        const c1 = last.out || { x: last.x, y: last.y };
+        const c2 = first.in || { x: first.x, y: first.y };
+        d += ` C ${fmt(c1.x)} ${fmt(c1.y)} ${fmt(c2.x)} ${fmt(c2.y)} ${fmt(first.x)} ${fmt(first.y)}`;
+      }
+      d += ' Z';
+    }
+    return d;
+  }
+  function fmt(v) {
+    const n = Math.round(v * 100) / 100;
+    return String(n);
+  }
+
+  function cloneNodes(nodes) {
+    return nodes.map(n => ({
+      x: n.x, y: n.y,
+      in:  n.in  ? { x: n.in.x,  y: n.in.y  } : null,
+      out: n.out ? { x: n.out.x, y: n.out.y } : null,
+    }));
+  }
+
+  // ===== 拟合形：把顶点序列拟合成 Catmull-Rom 样条（等价于多段三次贝塞尔）=====
+  function fitClosedNodes(points) {
+    const n = points.length;
+    const nodes = [];
+    for (let i = 0; i < n; i++) {
+      const cur  = points[i];
+      const prev = points[(i - 1 + n) % n];
+      const next = points[(i + 1) % n];
+      const tx = (next[0] - prev[0]) / 6;
+      const ty = (next[1] - prev[1]) / 6;
+      nodes.push({
+        x: cur[0], y: cur[1],
+        in:  { x: cur[0] - tx, y: cur[1] - ty },
+        out: { x: cur[0] + tx, y: cur[1] + ty },
+      });
+    }
+    return nodes;
+  }
+
+  function parsePathD(d) {
+    if (!d) return null;
+    const tokens = d.match(/[MLHVCSQTAZmlhvcsqtaz]|-?\d*\.?\d+(?:e-?\d+)?/g);
+    if (!tokens) return null;
+    const nodes = [];
+    let i = 0, cmd = null, cx = 0, cy = 0;
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (/^[A-Za-z]$/.test(t)) { cmd = t; i++; continue; }
+      const rel = cmd === cmd.toLowerCase();
+      switch (cmd.toUpperCase()) {
+        case 'M': {
+          const x = +tokens[i++], y = +tokens[i++];
+          if (rel) { cx += x; cy += y; } else { cx = x; cy = y; }
+          nodes.push({ x: cx, y: cy, in: null, out: null });
+          cmd = rel ? 'l' : 'L';
+          break;
+        }
+        case 'L': {
+          const x = +tokens[i++], y = +tokens[i++];
+          if (rel) { cx += x; cy += y; } else { cx = x; cy = y; }
+          nodes.push({ x: cx, y: cy, in: null, out: null });
+          break;
+        }
+        case 'H': {
+          const x = +tokens[i++];
+          if (rel) cx += x; else cx = x;
+          nodes.push({ x: cx, y: cy, in: null, out: null });
+          break;
+        }
+        case 'V': {
+          const y = +tokens[i++];
+          if (rel) cy += y; else cy = y;
+          nodes.push({ x: cx, y: cy, in: null, out: null });
+          break;
+        }
+        case 'C': {
+          const c1x = +tokens[i++], c1y = +tokens[i++];
+          const c2x = +tokens[i++], c2y = +tokens[i++];
+          const ex  = +tokens[i++], ey  = +tokens[i++];
+          let m1x = c1x, m1y = c1y, m2x = c2x, m2y = c2y, px = ex, py = ey;
+          if (rel) {
+            m1x += cx; m1y += cy;
+            m2x += cx; m2y += cy;
+            px  += cx; py  += cy;
+          }
+          if (nodes.length) nodes[nodes.length - 1].out = { x: m1x, y: m1y };
+          nodes.push({ x: px, y: py, in: { x: m2x, y: m2y }, out: null });
+          cx = px; cy = py;
+          break;
+        }
+        case 'S': {
+          const c2x = +tokens[i++], c2y = +tokens[i++];
+          const ex  = +tokens[i++], ey  = +tokens[i++];
+          let m2x = c2x, m2y = c2y, px = ex, py = ey;
+          if (rel) { m2x += cx; m2y += cy; px += cx; py += cy; }
+          const prev = nodes[nodes.length - 1];
+          let c1x = cx, c1y = cy;
+          if (prev && prev.in) {
+            c1x = 2 * cx - prev.in.x;
+            c1y = 2 * cy - prev.in.y;
+          }
+          if (nodes.length) nodes[nodes.length - 1].out = { x: c1x, y: c1y };
+          nodes.push({ x: px, y: py, in: { x: m2x, y: m2y }, out: null });
+          cx = px; cy = py;
+          break;
+        }
+        case 'Q': {
+          const qx = +tokens[i++], qy = +tokens[i++];
+          const ex = +tokens[i++], ey = +tokens[i++];
+          let mqx = qx, mqy = qy, px = ex, py = ey;
+          if (rel) { mqx += cx; mqy += cy; px += cx; py += cy; }
+          const c1x = cx + 2/3 * (mqx - cx);
+          const c1y = cy + 2/3 * (mqy - cy);
+          const c2x = px + 2/3 * (mqx - px);
+          const c2y = py + 2/3 * (mqy - py);
+          if (nodes.length) nodes[nodes.length - 1].out = { x: c1x, y: c1y };
+          nodes.push({ x: px, y: py, in: { x: c2x, y: c2y }, out: null });
+          cx = px; cy = py;
+          break;
+        }
+        case 'T': {
+          const ex = +tokens[i++], ey = +tokens[i++];
+          let px = ex, py = ey;
+          if (rel) { px += cx; py += cy; }
+          nodes.push({ x: px, y: py, in: null, out: null });
+          cx = px; cy = py;
+          break;
+        }
+        case 'A': {
+          i += 5;
+          const ex = +tokens[i++], ey = +tokens[i++];
+          let px = ex, py = ey;
+          if (rel) { px += cx; py += cy; }
+          nodes.push({ x: px, y: py, in: null, out: null });
+          cx = px; cy = py;
+          break;
+        }
+        case 'Z': {
+          i++;
+          break;
+        }
+        default:
+          i++;
+      }
+    }
+    return nodes.length >= 2 ? nodes : null;
+  }
+
+  // ===== 形状注册 =====
+  function registerShape(domNode, type) {
+    if (domNode.hasAttribute('data-shape-id')) {
+      const existing = state.shapes.find(s => s.node.node === domNode);
+      if (existing) return existing;
+    }
+    const id = state.nextId++;
+    domNode.setAttribute('data-shape-id', id);
+    domNode.setAttribute('data-shape-type', type);
+
+    const node = SVG(domNode);
+    const shape = { id, type, node };
+
+    if (type === 'polygon' || type === 'polyline') {
+      shape.points = parsePointsAttr(domNode.getAttribute('points') || '');
+    } else if (type === 'path') {
+      const d = domNode.getAttribute('d') || '';
+      shape.nodes = parsePathD(d) || [];
+      shape.closed = /z\s*$/i.test(d);
+    }
+
+    state.shapes.push(shape);
+    return shape;
+  }
+
+  function parsePointsAttr(str) {
+    if (!str) return [];
+    const nums = str.trim().split(/[\s,]+/).map(Number).filter(n => !isNaN(n));
+    const out = [];
+    for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i+1]]);
+    return out;
+  }
+
+  function pointsToAttr(points) {
+    return points.map(p => `${fmt(p[0])},${fmt(p[1])}`).join(' ');
+  }
+
+  // ===== 创建形状 =====
+  function createShape(type, opts) {
+    const id = state.nextId++;
+    const fill = opts.fill !== undefined ? opts.fill : state.fill;
+    const opacity = opts.opacity !== undefined ? opts.opacity : state.opacity;
+    let node, extra = {};
+
+    switch (type) {
+      case 'rect':    node = SVG().rect(opts.w, opts.h).move(opts.x, opts.y); break;
+      case 'circle':  node = SVG().circle(opts.r * 2).center(opts.cx, opts.cy); break;
+      case 'ellipse': node = SVG().ellipse(opts.rx * 2, opts.ry * 2).center(opts.cx, opts.cy); break;
+      case 'line':    node = SVG().line(opts.x1, opts.y1, opts.x2, opts.y2); break;
+      case 'polygon':
+        node = SVG().polygon(opts.points);
+        extra.points = opts.points.map(p => [p[0], p[1]]);
+        break;
+      case 'polyline':
+        node = SVG().polyline(opts.points);
+        extra.points = opts.points.map(p => [p[0], p[1]]);
+        break;
+      case 'path':
+        node = SVG().path(nodesToPathD(opts.nodes, opts.closed));
+        extra.nodes = cloneNodes(opts.nodes);
+        extra.closed = !!opts.closed;
+        break;
+    }
+
+    if (type === 'line' || type === 'polyline') {
+      node.attr('stroke', fill);
+      node.attr('stroke-width', 1);
+      node.attr('fill', 'none');
+    } else if (type === 'path') {
+      if (opts.closed) {
+        node.attr('fill', fill);
+        if (opacity < 1) node.attr('opacity', opacity);
+      } else {
+        node.attr('fill', 'none');
+        node.attr('stroke', fill);
+        node.attr('stroke-width', 1);
+      }
+    } else {
+      node.attr('fill', fill);
+      if (opacity < 1) node.attr('opacity', opacity);
+    }
+
+    node.attr('data-shape-id', id);
+    node.attr('data-shape-type', type);
+
+    previewLayer.node.parentNode.insertBefore(node.node, previewLayer.node);
+
+    const shape = { id, type, node, ...extra };
+    state.shapes.push(shape);
+    scheduleCodeUpdate();
+    return shape;
+  }
+
+  function maybeMirror(shape) {
+    if (state.symmetry.v) createMirrored(shape, 'v');
+    if (state.symmetry.h) createMirrored(shape, 'h');
+  }
+
+  function updatePathNode(shape) {
+    shape.node.attr('d', nodesToPathD(shape.nodes, shape.closed));
+  }
+
+  function updatePolygonPoints(shape) {
+    shape.node.attr('points', pointsToAttr(shape.points));
+  }
+
+  // ===== 镜像几何 =====
+  function mirrorGeometry(shape, axis) {
+    const W = state.w, H = state.h;
+    const n = shape.node;
+    switch (shape.type) {
+      case 'rect': {
+        const x = n.x(), y = n.y(), w = n.width(), h = n.height();
+        return axis === 'v' ? { x: W - x - w, y, w, h } : { x, y: H - y - h, w, h };
+      }
+      case 'circle':
+        return axis === 'v'
+          ? { cx: W - n.cx(), cy: n.cy(), r: n.radius() }
+          : { cx: n.cx(), cy: H - n.cy(), r: n.radius() };
+      case 'ellipse':
+        return axis === 'v'
+          ? { cx: W - n.cx(), cy: n.cy(), rx: n.rx(), ry: n.ry() }
+          : { cx: n.cx(), cy: H - n.cy(), rx: n.rx(), ry: n.ry() };
+      case 'line': {
+        const x1 = +n.attr('x1'), y1 = +n.attr('y1'), x2 = +n.attr('x2'), y2 = +n.attr('y2');
+        return axis === 'v'
+          ? { x1: W - x1, y1, x2: W - x2, y2 }
+          : { x1, y1: H - y1, x2, y2: H - y2 };
+      }
+      case 'polygon':
+      case 'polyline':
+        return axis === 'v'
+          ? { points: shape.points.map(p => [W - p[0], p[1]]) }
+          : { points: shape.points.map(p => [p[0], H - p[1]]) };
+      case 'path':
+        return {
+          nodes: shape.nodes.map(nd => (
+            axis === 'v'
+              ? { x: W - nd.x, y: nd.y,
+                  in:  nd.in  ? { x: W - nd.in.x,  y: nd.in.y  } : null,
+                  out: nd.out ? { x: W - nd.out.x, y: nd.out.y } : null }
+              : { x: nd.x, y: H - nd.y,
+                  in:  nd.in  ? { x: nd.in.x,  y: H - nd.in.y  } : null,
+                  out: nd.out ? { x: nd.out.x, y: H - nd.out.y } : null }
+          )),
+          closed: shape.closed,
+        };
+    }
+    return null;
+  }
+
+  function createMirrored(shape, axis) {
+    const geo = mirrorGeometry(shape, axis);
+    if (!geo) return null;
+    const color = getShapeColor(shape);
+    const op = parseFloat(shape.node.attr('opacity') || '1');
+    const opts = Object.assign({}, geo, { fill: color, opacity: op });
+    return createShape(shape.type, opts);
+  }
+
+  // ===== 缩放图形 =====
+  function scaleShape(shape, s) {
+    const n = shape.node;
+    switch (shape.type) {
+      case 'rect':
+        n.attr('x', n.x() * s); n.attr('y', n.y() * s);
+        n.attr('width', n.width() * s); n.attr('height', n.height() * s); break;
+      case 'circle':
+        n.attr('cx', n.cx() * s); n.attr('cy', n.cy() * s); n.attr('r', n.radius() * s); break;
+      case 'ellipse':
+        n.attr('cx', n.cx() * s); n.attr('cy', n.cy() * s);
+        n.attr('rx', n.rx() * s); n.attr('ry', n.ry() * s); break;
+      case 'line':
+        n.attr('x1', +n.attr('x1') * s); n.attr('y1', +n.attr('y1') * s);
+        n.attr('x2', +n.attr('x2') * s); n.attr('y2', +n.attr('y2') * s); break;
+      case 'polygon':
+      case 'polyline':
+        shape.points = shape.points.map(p => [p[0] * s, p[1] * s]);
+        updatePolygonPoints(shape); break;
+      case 'path':
+        shape.nodes = shape.nodes.map(nd => ({
+          x: nd.x * s, y: nd.y * s,
+          in:  nd.in  ? { x: nd.in.x  * s, y: nd.in.y  * s } : null,
+          out: nd.out ? { x: nd.out.x * s, y: nd.out.y * s } : null,
+        }));
+        updatePathNode(shape); break;
+    }
+  }
+
+  // ===== 设置画布尺寸（宽高可不同）=====
+  function setSize(newW, newH) {
+    newW = Math.max(1, Math.min(4096, Math.round(newW)));
+    newH = Math.max(1, Math.min(4096, Math.round(newH)));
+    if (newW === state.w && newH === state.h) { updateSizeUI(); return; }
+
+    // 等比缩放内容（保持图形不变形），取两轴较小比例
+    const ratio = Math.min(newW / state.w, newH / state.h);
+
+    state.w = newW;
+    state.h = newH;
+    draw.viewbox(0, 0, newW, newH);
+
+    if (Math.abs(ratio - 1) > 1e-9) {
+      state.shapes.forEach(s => scaleShape(s, ratio));
+    }
+
+    if (state.bgEl) {
+      state.bgEl.size(newW, newH).move(0, 0);
+      applyBgTransform();
+    }
+    rebuildBgCanvas();
+    renderBgFrame();
+    renderGrid();
+    updateCanvasDisplaySize();
+    renderHandles();
+    renderInspector();
+    updateSizeUI();
+  }
+
+  // ===== 背景图处理 =====
+  function getBgDrawRect() {
+    if (!state.bgImg) return null;
+    const W = state.w, H = state.h;
+    const iw = state.bgImg.naturalWidth;
+    const ih = state.bgImg.naturalHeight;
+    if (!iw || !ih) return null;
+    const scale = Math.min(W / iw, H / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh, scale };
+  }
+
+  function applyBgTransform() {
+    if (!state.bgEl) return;
+    const W = state.w, H = state.h;
+    const parts = [];
+    if (state.bgFlipX) parts.push(`translate(${W},0) scale(-1,1)`);
+    if (state.bgFlipY) parts.push(`translate(0,${H}) scale(1,-1)`);
+    if (parts.length) state.bgEl.attr('transform', parts.join(' '));
+    else state.bgEl.node.removeAttribute('transform');
+  }
+
+  function rebuildBgCanvas() {
+    if (!state.bgImg) { state.bgCanvas = null; state.bgCtx = null; return; }
+    const W = state.w, H = state.h;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+    const r = getBgDrawRect();
+    if (r) {
+      ctx.save();
+      if (state.bgFlipX || state.bgFlipY) {
+        ctx.translate(state.bgFlipX ? W : 0, state.bgFlipY ? H : 0);
+        ctx.scale(state.bgFlipX ? -1 : 1, state.bgFlipY ? -1 : 1);
+      }
+      ctx.drawImage(state.bgImg, r.dx, r.dy, r.dw, r.dh);
+      ctx.restore();
+    }
+    state.bgCanvas = c;
+    state.bgCtx = ctx;
+  }
+
+  function renderBgFrame() {
+    if (state.bgFrameEl) { state.bgFrameEl.remove(); state.bgFrameEl = null; }
+    if (!state.bgEl || !state.bgImg) return;
+    const r = getBgDrawRect();
+    if (!r) return;
+    state.bgFrameEl = bgLayer.rect(r.dw, r.dh)
+      .move(r.dx, r.dy)
+      .fill('none')
+      .stroke({ color: '#888', width: 0.4, dasharray: '2 1.5' });
+  }
+
+  // ===== 选择 / 删除 =====
+  function selectShape(id) {
+    state.selectedId = id;
+    syncColorUI();
+    renderHandles();
+    renderInspector();
+    updateMirrorButtons();
+    updateLayerButtons();
+  }
+  function deleteSelected() {
+    if (state.selectedId < 0) return;
+    const idx = state.shapes.findIndex(s => s.id === state.selectedId);
+    if (idx >= 0) {
+      state.shapes[idx].node.remove();
+      state.shapes.splice(idx, 1);
+    }
+    state.selectedId = -1;
+    renderHandles();
+    renderInspector();
+    updateMirrorButtons();
+    updateLayerButtons();
+    scheduleCodeUpdate();
+  }
+
+  // ===== 手柄 =====
+  function renderHandles() {
+    handlesLayer.clear();
+    const shape = getShape(state.selectedId);
+    if (!shape) return;
+
+    const addAnchor = (x, y, vi) => {
+      handlesLayer.circle(1).center(x, y).fill('#ff9800')
+        .stroke({ color: '#fff', width: 0.3 })
+        .attr('data-vertex', vi).attr('data-shape', shape.id)
+        .style('cursor', 'grab');
+    };
+    const addCtrl = (x, y, vi, side) => {
+      handlesLayer.circle(0.8).center(x, y).fill('#2196f3')
+        .attr('data-ctrl', side).attr('data-vertex', vi).attr('data-shape', shape.id)
+        .style('cursor', 'grab');
+    };
+    const addLine = (x1, y1, x2, y2) => {
+      handlesLayer.line(x1, y1, x2, y2)
+        .stroke({ color: '#2196f3', width: 0.2, dasharray: '1 1' })
+        .attr('pointer-events', 'none');
+    };
+
+    if (shape.type === 'path') {
+      shape.nodes.forEach((n, i) => {
+        if (n.in)  { addLine(n.x, n.y, n.in.x, n.in.y);   addCtrl(n.in.x,  n.in.y,  i, 'in'); }
+        if (n.out) { addLine(n.x, n.y, n.out.x, n.out.y); addCtrl(n.out.x, n.out.y, i, 'out'); }
+      });
+      shape.nodes.forEach((n, i) => addAnchor(n.x, n.y, i));
+      return;
+    }
+
+    if (shape.type === 'polygon' || shape.type === 'polyline') {
+      shape.points.forEach((p, i) => addAnchor(p[0], p[1], i));
+    } else if (shape.type === 'line') {
+      const n = shape.node;
+      addAnchor(+n.attr('x1'), +n.attr('y1'), 0);
+      addAnchor(+n.attr('x2'), +n.attr('y2'), 1);
+    } else if (shape.type === 'rect') {
+      const n = shape.node;
+      const x = n.x(), y = n.y(), w = n.width(), h = n.height();
+      addAnchor(x, y, 0); addAnchor(x + w, y, 1);
+      addAnchor(x + w, y + h, 2); addAnchor(x, y + h, 3);
+    } else if (shape.type === 'circle') {
+      const n = shape.node;
+      addAnchor(n.cx() - n.radius(), n.cy(), 0);
+      addAnchor(n.cx() + n.radius(), n.cy(), 1);
+      addAnchor(n.cx(), n.cy() - n.radius(), 2);
+      addAnchor(n.cx(), n.cy() + n.radius(), 3);
+    } else if (shape.type === 'ellipse') {
+      const n = shape.node;
+      addAnchor(n.cx() - n.rx(), n.cy(), 0);
+      addAnchor(n.cx() + n.rx(), n.cy(), 1);
+      addAnchor(n.cx(), n.cy() - n.ry(), 2);
+      addAnchor(n.cx(), n.cy() + n.ry(), 3);
+    }
+  }
+
+  // ===== 属性面板 =====
+  function renderInspector() {
+    const props = document.getElementById('props');
+    props.innerHTML = '';
+    const shape = getShape(state.selectedId);
+    if (!shape) {
+      props.innerHTML = '<div style="color:#666;font-size:12px;">未选中形状</div>';
+      return;
+    }
+
+    const MAXW = state.w;
+    const MAXH = state.h;
+    const MAXR = Math.max(state.w, state.h);
+
+    const addRow = (label, value, onChange, min = 0, max = MAXW) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<span class="idx">${label}</span>`;
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.value = Math.round(value); inp.min = min; inp.max = max; inp.step = 1;
+      inp.addEventListener('change', () => {
+        let v = Math.round(+inp.value);
+        v = Math.max(min, Math.min(max, v));
+        inp.value = v;
+        onChange(v);
+        renderHandles();
+        scheduleCodeUpdate();
+      });
+      row.appendChild(inp);
+      props.appendChild(row);
+    };
+
+    if (shape.type === 'rect') {
+      const n = shape.node;
+      addRow('X', n.x(), v => n.attr('x', v), 0, MAXW);
+      addRow('Y', n.y(), v => n.attr('y', v), 0, MAXH);
+      addRow('W', n.width(), v => n.attr('width', v), 1, MAXW);
+      addRow('H', n.height(), v => n.attr('height', v), 1, MAXH);
+    } else if (shape.type === 'circle') {
+      const n = shape.node;
+      addRow('CX', n.cx(), v => n.attr('cx', v), 0, MAXW);
+      addRow('CY', n.cy(), v => n.attr('cy', v), 0, MAXH);
+      addRow('R',  n.radius(), v => n.attr('r', v), 1, MAXR);
+    } else if (shape.type === 'ellipse') {
+      const n = shape.node;
+      addRow('CX', n.cx(), v => n.attr('cx', v), 0, MAXW);
+      addRow('CY', n.cy(), v => n.attr('cy', v), 0, MAXH);
+      addRow('RX', n.rx(), v => n.attr('rx', v), 1, MAXW);
+      addRow('RY', n.ry(), v => n.attr('ry', v), 1, MAXH);
+    } else if (shape.type === 'line') {
+      const n = shape.node;
+      addRow('X1', +n.attr('x1'), v => n.attr('x1', v), 0, MAXW);
+      addRow('Y1', +n.attr('y1'), v => n.attr('y1', v), 0, MAXH);
+      addRow('X2', +n.attr('x2'), v => n.attr('x2', v), 0, MAXW);
+      addRow('Y2', +n.attr('y2'), v => n.attr('y2', v), 0, MAXH);
+    } else if (shape.type === 'polygon' || shape.type === 'polyline') {
+      shape.points.forEach((p, i) => {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<span class="idx">${i}</span>`;
+        const ix = document.createElement('input');
+        ix.type = 'number'; ix.value = p[0]; ix.min = 0; ix.max = MAXW; ix.step = 1;
+        const iy = document.createElement('input');
+        iy.type = 'number'; iy.value = p[1]; iy.min = 0; iy.max = MAXH; iy.step = 1;
+        const del = document.createElement('button');
+        del.className = 'del'; del.textContent = '×';
+        del.addEventListener('click', () => {
+          shape.points.splice(i, 1);
+          if (shape.points.length < 2) {
+            shape.node.remove();
+            state.shapes = state.shapes.filter(s => s.id !== shape.id);
+            state.selectedId = -1;
+          } else {
+            updatePolygonPoints(shape);
+          }
+          renderHandles(); renderInspector(); scheduleCodeUpdate();
+        });
+        ix.addEventListener('change', () => {
+          shape.points[i][0] = Math.max(0, Math.min(MAXW, Math.round(+ix.value)));
+          ix.value = shape.points[i][0];
+          updatePolygonPoints(shape); renderHandles(); scheduleCodeUpdate();
+        });
+        iy.addEventListener('change', () => {
+          shape.points[i][1] = Math.max(0, Math.min(MAXH, Math.round(+iy.value)));
+          iy.value = shape.points[i][1];
+          updatePolygonPoints(shape); renderHandles(); scheduleCodeUpdate();
+        });
+        row.appendChild(ix); row.appendChild(iy); row.appendChild(del);
+        props.appendChild(row);
+      });
+    } else if (shape.type === 'path') {
+      if (!shape.nodes) shape.nodes = [];
+      shape.nodes.forEach((n, i) => {
+        const header = document.createElement('div');
+        header.className = 'node-header';
+        header.textContent = `节点 ${i}`;
+        props.appendChild(header);
+
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<span class="idx">X/Y</span>`;
+        const ix = document.createElement('input');
+        ix.type = 'number'; ix.value = Math.round(n.x); ix.min = 0; ix.max = MAXW; ix.step = 1;
+        const iy = document.createElement('input');
+        iy.type = 'number'; iy.value = Math.round(n.y); iy.min = 0; iy.max = MAXH; iy.step = 1;
+        const del = document.createElement('button');
+        del.className = 'del'; del.textContent = '×';
+        del.addEventListener('click', () => {
+          shape.nodes.splice(i, 1);
+          if (shape.nodes.length < 2) {
+            shape.node.remove();
+            state.shapes = state.shapes.filter(s => s.id !== shape.id);
+            state.selectedId = -1;
+          } else {
+            updatePathNode(shape);
+          }
+          renderHandles(); renderInspector(); scheduleCodeUpdate();
+        });
+        ix.addEventListener('change', () => {
+          n.x = Math.max(0, Math.min(MAXW, Math.round(+ix.value)));
+          ix.value = n.x;
+          updatePathNode(shape); renderHandles(); scheduleCodeUpdate();
+        });
+        iy.addEventListener('change', () => {
+          n.y = Math.max(0, Math.min(MAXH, Math.round(+iy.value)));
+          iy.value = n.y;
+          updatePathNode(shape); renderHandles(); scheduleCodeUpdate();
+        });
+        row.appendChild(ix); row.appendChild(iy); row.appendChild(del);
+        props.appendChild(row);
+      });
+    } else {
+      props.innerHTML = '<div style="color:#666;font-size:12px;">该类型暂不支持参数编辑</div>';
+    }
+  }
+
+  // ===== 预览 =====
+  function renderPreview(mouse) {
+    if (state.tool === 'fit') return renderFitPreview(mouse);
+    previewLayer.clear();
+    if (state.drawingPoints.length === 0) return;
+    const pts = state.drawingPoints.slice();
+    if (mouse) pts.push([mouse.x, mouse.y]);
+    if (pts.length >= 2) {
+      previewLayer.polyline(pts).fill('none')
+        .stroke({ color: '#ff9800', width: 0.5, dasharray: '2 1' });
+    }
+    state.drawingPoints.forEach(p => {
+      previewLayer.circle(1).center(p[0], p[1]).fill('#ff9800');
+    });
+  }
+
+  // 拟合形预览：用 Catmull-Rom 拟合出平滑闭合曲线
+  function renderFitPreview(mouse) {
+    previewLayer.clear();
+    const pts = state.drawingPoints.slice();
+    if (mouse) pts.push([mouse.x, mouse.y]);
+    if (pts.length === 0) return;
+
+    if (pts.length >= 3) {
+      const nodes = fitClosedNodes(pts);
+      previewLayer.path(nodesToPathD(nodes, true)).fill('none')
+        .stroke({ color: '#ff9800', width: 0.5, dasharray: '2 1' });
+    } else if (pts.length === 2) {
+      previewLayer.polyline(pts).fill('none')
+        .stroke({ color: '#ff9800', width: 0.5, dasharray: '2 1' });
+    }
+
+    state.drawingPoints.forEach(p => {
+      previewLayer.circle(1).center(p[0], p[1]).fill('#ff9800');
+    });
+  }
+
+  function renderPathPreview(mouse) {
+    previewLayer.clear();
+    const dp = state.drawingPath;
+    if (!dp || dp.nodes.length === 0) return;
+
+    let previewNodes = cloneNodes(dp.nodes);
+    if (mouse && dp.dragIdx < 0) {
+      previewNodes.push({ x: mouse.x, y: mouse.y, in: null, out: null });
+    }
+    const d = nodesToPathD(previewNodes, false);
+    if (d) previewLayer.path(d).fill('none')
+      .stroke({ color: '#ff9800', width: 0.4, dasharray: '2 1' });
+
+    dp.nodes.forEach((n) => {
+      previewLayer.circle(1).center(n.x, n.y).fill('#ff9800');
+      if (n.in)  previewLayer.circle(0.6).center(n.in.x,  n.in.y).fill('#2196f3');
+      if (n.out) previewLayer.circle(0.6).center(n.out.x, n.out.y).fill('#2196f3');
+    });
+  }
+
+  function renderCurvePreview() {
+    previewLayer.clear();
+    const c = state.curveDraft;
+    if (!c) return;
+    const { start, end } = c;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.5) return;
+
+    const bulge = len * 0.25;
+    const ctrlX = (start.x + end.x) / 2 - dy / len * bulge;
+    const ctrlY = (start.y + end.y) / 2 + dx / len * bulge;
+
+    const c1x = start.x + 2/3 * (ctrlX - start.x);
+    const c1y = start.y + 2/3 * (ctrlY - start.y);
+    const c2x = end.x + 2/3 * (ctrlX - end.x);
+    const c2y = end.y + 2/3 * (ctrlY - end.y);
+
+    const d = `M ${start.x} ${start.y} C ${c1x} ${c1y} ${c2x} ${c2y} ${end.x} ${end.y}`;
+    previewLayer.path(d).fill('none')
+      .stroke({ color: '#ff9800', width: 0.5, dasharray: '2 1' });
+    previewLayer.circle(1).center(start.x, start.y).fill('#ff9800');
+    previewLayer.circle(1).center(end.x, end.y).fill('#ff9800');
+    previewLayer.circle(0.6).center(ctrlX, ctrlY).fill('#2196f3');
+  }
+
+  // ===== 画布平移（Ctrl + 左键拖拽） =====
+  canvasWrap.addEventListener('pointerdown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.drag = {
+      type: 'pan',
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: canvasWrap.scrollLeft,
+      startScrollTop: canvasWrap.scrollTop,
+    };
+    canvasWrap.classList.add('panning');
+    canvasWrap.setPointerCapture(e.pointerId);
+  }, true);
+
+  canvasWrap.addEventListener('pointermove', (e) => {
+    if (!state.drag || state.drag.type !== 'pan') return;
+    canvasWrap.scrollLeft = state.drag.startScrollLeft - (e.clientX - state.drag.startX);
+    canvasWrap.scrollTop  = state.drag.startScrollTop  - (e.clientY - state.drag.startY);
+  }, true);
+
+  canvasWrap.addEventListener('pointerup', (e) => {
+    if (state.drag && state.drag.type === 'pan') {
+      state.drag = null;
+      canvasWrap.classList.remove('panning');
+      try { canvasWrap.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+  }, true);
+
+  canvasWrap.addEventListener('pointercancel', () => {
+    if (state.drag && state.drag.type === 'pan') {
+      state.drag = null;
+      canvasWrap.classList.remove('panning');
+    }
+  }, true);
+
+  // ===== Ctrl + 滚轮缩放画布视图 =====
+  canvasWrap.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;   // 普通滚轮保持滚动行为
+    e.preventDefault();                      // 阻止浏览器整页缩放
+    e.stopPropagation();
+
+    let idx = ZOOM_LEVELS.indexOf(state.zoom);
+    if (idx < 0) {
+      // 当前缩放不在档位表里，取最近的档位
+      let best = Infinity;
+      ZOOM_LEVELS.forEach((z, i) => {
+        const d = Math.abs(z - state.zoom);
+        if (d < best) { best = d; idx = i; }
+      });
+      if (idx < 0) idx = ZOOM_LEVELS.indexOf(1);
+    }
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, idx + dir));
+    const next = ZOOM_LEVELS[nextIdx];
+    if (next === state.zoom) return;
+    zoomAt(next, e.clientX, e.clientY);
+  }, { passive: false });
+
+  // 以鼠标位置为中心缩放
+  function zoomAt(nextZoom, clientX, clientY) {
+    const r0 = svgNode.getBoundingClientRect();
+    const relX = r0.width  ? (clientX - r0.left) / r0.width  : 0.5;
+    const relY = r0.height ? (clientY - r0.top)  / r0.height : 0.5;
+
+    applyZoom(nextZoom);
+
+    const r1 = svgNode.getBoundingClientRect();
+    const newClientX = r1.left + relX * r1.width;
+    const newClientY = r1.top  + relY * r1.height;
+    canvasWrap.scrollLeft += (newClientX - clientX);
+    canvasWrap.scrollTop  += (newClientY - clientY);
+  }
+
+  // ===== 指针事件（SVG 绘图区） =====
+  function onPointerDown(e) {
+    if (e.button !== 0) return;
+    if (e.ctrlKey || e.metaKey) return;
+
+    const p = getMouse(e);
+
+    if (state.pickingColor) {
+      if (!state.bgCtx) { alert('请先导入背景图'); state.pickingColor = false; updatePickBtn(); return; }
+      const x = Math.max(0, Math.min(state.w - 1, Math.floor(p.x)));
+      const y = Math.max(0, Math.min(state.h - 1, Math.floor(p.y)));
+      const data = state.bgCtx.getImageData(x, y, 1, 1).data;
+      if (data[3] === 0) return;
+      const hex = '#' + [data[0], data[1], data[2]]
+        .map(v => v.toString(16).padStart(2, '0')).join('');
+      setFill(hex);
+      const shape = getShape(state.selectedId);
+      if (shape) applyColorToShape(shape, hex);
+      state.pickingColor = false;
+      updatePickBtn();
+      scheduleCodeUpdate();
+      return;
+    }
+
+    const target = e.target;
+
+    if (target.hasAttribute && target.hasAttribute('data-vertex')) {
+      const isCtrl = target.hasAttribute('data-ctrl');
+      e.preventDefault();
+      state.drag = {
+        type: isCtrl ? 'path-ctrl' : 'vertex',
+        vertexIndex: +target.getAttribute('data-vertex'),
+        ctrlSide: isCtrl ? target.getAttribute('data-ctrl') : null,
+      };
+      svgNode.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (state.tool === 'select') {
+      const shapeEl = target.closest('[data-shape-id]');
+      if (shapeEl) {
+        const id = +shapeEl.getAttribute('data-shape-id');
+        selectShape(id);
+        state.drag = {
+          type: 'move', shapeId: id,
+          startMouse: { x: p.x, y: p.y },
+          original: captureGeometry(id)
+        };
+        svgNode.setPointerCapture(e.pointerId);
+      } else {
+        selectShape(-1);
+      }
+      return;
+    }
+
+    if (state.tool === 'curve') {
+      state.curveDraft = { start: { x: p.x, y: p.y }, end: { x: p.x, y: p.y } };
+      svgNode.setPointerCapture(e.pointerId);
+      renderCurvePreview();
+      return;
+    }
+
+    if (state.tool === 'path') {
+      if (!state.drawingPath) state.drawingPath = { nodes: [], dragIdx: -1, dragStart: null };
+      const dp = state.drawingPath;
+      if (dp.nodes.length >= 2) {
+        const first = dp.nodes[0];
+        const d2 = (first.x - p.x) ** 2 + (first.y - p.y) ** 2;
+        if (d2 <= 16) { finishPath(true); return; }
+      }
+      dp.nodes.push({ x: p.x, y: p.y, in: null, out: null });
+      dp.dragIdx = dp.nodes.length - 1;
+      dp.dragStart = { x: p.x, y: p.y };
+      svgNode.setPointerCapture(e.pointerId);
+      renderPathPreview(p);
+      return;
+    }
+
+    if (state.tool === 'polygon' || state.tool === 'polyline' || state.tool === 'fit') {
+      state.drawingPoints.push([p.x, p.y]);
+      renderPreview(null);
+      return;
+    }
+
+    if (['rect', 'circle', 'ellipse', 'line'].includes(state.tool)) {
+      state.drag = {
+        type: 'create', tool: state.tool,
+        start: { x: p.x, y: p.y }, previewNode: null
+      };
+      svgNode.setPointerCapture(e.pointerId);
+    }
+  }
+
+  function captureGeometry(id) {
+    const shape = getShape(id);
+    if (!shape) return null;
+    const n = shape.node;
+    switch (shape.type) {
+      case 'rect':    return { x: n.x(), y: n.y(), w: n.width(), h: n.height() };
+      case 'circle':  return { cx: n.cx(), cy: n.cy(), r: n.radius() };
+      case 'ellipse': return { cx: n.cx(), cy: n.cy(), rx: n.rx(), ry: n.ry() };
+      case 'line':    return { x1: +n.attr('x1'), y1: +n.attr('y1'), x2: +n.attr('x2'), y2: +n.attr('y2') };
+      case 'polygon':
+      case 'polyline': return { points: shape.points.map(p => [p[0], p[1]]) };
+      case 'path':     return { nodes: cloneNodes(shape.nodes || []) };
+    }
+  }
+
+  function applyMove(id, dx, dy) {
+    const shape = getShape(id);
+    if (!shape) return;
+    const orig = state.drag.original;
+    const n = shape.node;
+    switch (shape.type) {
+      case 'rect':   n.attr('x', orig.x + dx); n.attr('y', orig.y + dy); break;
+      case 'circle':
+      case 'ellipse': n.attr('cx', orig.cx + dx); n.attr('cy', orig.cy + dy); break;
+      case 'line':
+        n.attr('x1', orig.x1 + dx); n.attr('y1', orig.y1 + dy);
+        n.attr('x2', orig.x2 + dx); n.attr('y2', orig.y2 + dy); break;
+      case 'polygon':
+      case 'polyline':
+        shape.points = orig.points.map(([x, y]) => [x + dx, y + dy]);
+        updatePolygonPoints(shape); break;
+      case 'path':
+        shape.nodes = orig.nodes.map(o => ({
+          x: o.x + dx, y: o.y + dy,
+          in:  o.in  ? { x: o.in.x  + dx, y: o.in.y  + dy } : null,
+          out: o.out ? { x: o.out.x + dx, y: o.out.y + dy } : null,
+        }));
+        updatePathNode(shape); break;
+    }
+  }
+
+  function updateCreatePreview(p) {
+    const { start, tool } = state.drag;
+    let x = Math.min(start.x, p.x), y = Math.min(start.y, p.y);
+    let w = Math.abs(p.x - start.x), h = Math.abs(p.y - start.y);
+    if (!state.drag.previewNode) {
+      let node;
+      switch (tool) {
+        case 'rect':    node = previewLayer.rect(w, h).move(x, y); break;
+        case 'circle':  node = previewLayer.circle(Math.min(w, h) * 2).center(x + w / 2, y + h / 2); break;
+        case 'ellipse': node = previewLayer.ellipse(w * 2, h * 2).center(x + w / 2, y + h / 2); break;
+        case 'line':    node = previewLayer.line(start.x, start.y, p.x, p.y); break;
+      }
+      node.fill(state.fill).opacity(state.opacity * 0.5);
+      state.drag.previewNode = node;
+    } else {
+      const node = state.drag.previewNode;
+      switch (tool) {
+        case 'rect':    node.move(x, y); node.width(w); node.height(h); break;
+        case 'circle':  node.radius(Math.min(w, h) / 2).center(x + w / 2, y + h / 2); break;
+        case 'ellipse': node.rx(w / 2).ry(h / 2).center(x + w / 2, y + h / 2); break;
+        case 'line':
+          node.attr('x1', start.x); node.attr('y1', start.y);
+          node.attr('x2', p.x); node.attr('y2', p.y); break;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (state.drag && state.drag.type === 'pan') return;
+
+    const p = getMouse(e);
+    state.mouse = p;
+
+    if (state.pickingColor) return;
+
+    if (state.tool === 'curve' && state.curveDraft) {
+      state.curveDraft.end = { x: p.x, y: p.y };
+      renderCurvePreview();
+      return;
+    }
+
+    if (state.tool === 'path' && state.drawingPath) {
+      const dp = state.drawingPath;
+      if (dp.dragIdx >= 0 && dp.dragStart) {
+        const dx = p.x - dp.dragStart.x;
+        const dy = p.y - dp.dragStart.y;
+        const dist2 = dx * dx + dy * dy;
+        const node = dp.nodes[dp.dragIdx];
+        if (dist2 > 4) {
+          node.out = { x: p.x, y: p.y };
+          node.in  = { x: node.x - dx, y: node.y - dy };
+        } else {
+          node.out = null; node.in = null;
+        }
+      }
+      renderPathPreview(p);
+      return;
+    }
+
+    if (!state.drag) {
+      if ((state.tool === 'polygon' || state.tool === 'polyline' || state.tool === 'fit')
+          && state.drawingPoints.length > 0) {
+        renderPreview(p);
+      }
+      return;
+    }
+
+    if (state.drag.type === 'vertex') {
+      const shape = getShape(state.selectedId);
+      if (!shape) return;
+      const vi = state.drag.vertexIndex;
+      if (shape.type === 'polygon' || shape.type === 'polyline') {
+        shape.points[vi] = [p.x, p.y];
+        updatePolygonPoints(shape);
+      } else if (shape.type === 'line') {
+        if (vi === 0) { shape.node.attr('x1', p.x); shape.node.attr('y1', p.y); }
+        else { shape.node.attr('x2', p.x); shape.node.attr('y2', p.y); }
+      } else if (shape.type === 'rect') {
+        const n = shape.node;
+        const x = n.x(), y = n.y(), w = n.width(), h = n.height();
+        if (vi === 0) { n.attr('width', x + w - p.x); n.attr('height', y + h - p.y); n.attr('x', p.x); n.attr('y', p.y); }
+        else if (vi === 1) { n.attr('width', p.x - x); n.attr('height', y + h - p.y); n.attr('y', p.y); }
+        else if (vi === 2) { n.attr('width', p.x - x); n.attr('height', p.y - y); }
+        else if (vi === 3) { n.attr('width', x + w - p.x); n.attr('height', p.y - y); n.attr('x', p.x); }
+      } else if (shape.type === 'circle') {
+        const n = shape.node;
+        if (vi === 0 || vi === 1) n.attr('r', Math.abs(p.x - n.cx()));
+        else n.attr('r', Math.abs(p.y - n.cy()));
+      } else if (shape.type === 'ellipse') {
+        const n = shape.node;
+        if (vi === 0 || vi === 1) n.attr('rx', Math.abs(p.x - n.cx()));
+        else n.attr('ry', Math.abs(p.y - n.cy()));
+      } else if (shape.type === 'path') {
+        const node = shape.nodes[vi];
+        if (!node) return;
+        node.x = p.x; node.y = p.y;
+        updatePathNode(shape);
+      }
+      renderHandles();
+      return;
+    }
+
+    if (state.drag.type === 'path-ctrl') {
+      const shape = getShape(state.selectedId);
+      if (!shape || shape.type !== 'path') return;
+      const node = shape.nodes[state.drag.vertexIndex];
+      if (!node) return;
+      const side = state.drag.ctrlSide;
+      if (side === 'in')  node.in  = { x: p.x, y: p.y };
+      if (side === 'out') node.out = { x: p.x, y: p.y };
+      updatePathNode(shape);
+      renderHandles();
+      return;
+    }
+
+    if (state.drag.type === 'move') {
+      const dx = Math.round(p.x - state.drag.startMouse.x);
+      const dy = Math.round(p.y - state.drag.startMouse.y);
+      applyMove(state.drag.shapeId, dx, dy);
+      renderHandles();
+      return;
+    }
+
+    if (state.drag.type === 'create') {
+      updateCreatePreview(p);
+      return;
+    }
+  }
+
+  function onPointerUp(e) {
+    if (state.drag && state.drag.type === 'pan') return;
+
+    try { svgNode.releasePointerCapture(e.pointerId); } catch (_) {}
+
+    if (state.pickingColor) return;
+
+    if (state.tool === 'curve' && state.curveDraft) {
+      const { start, end } = state.curveDraft;
+      const len = Math.hypot(end.x - start.x, end.y - start.y);
+      if (len > 2) {
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const bulge = len * 0.25;
+        const ctrlX = (start.x + end.x) / 2 - dy / len * bulge;
+        const ctrlY = (start.y + end.y) / 2 + dx / len * bulge;
+        const c1x = start.x + 2/3 * (ctrlX - start.x);
+        const c1y = start.y + 2/3 * (ctrlY - start.y);
+        const c2x = end.x + 2/3 * (ctrlX - end.x);
+        const c2y = end.y + 2/3 * (ctrlY - end.y);
+        const nodes = [
+          { x: start.x, y: start.y, in: null, out: { x: c1x, y: c1y } },
+          { x: end.x,   y: end.y,   in: { x: c2x, y: c2y }, out: null }
+        ];
+        const newShape = createShape('path', { nodes, closed: false });
+        if (newShape) { maybeMirror(newShape); selectShape(newShape.id); }
+      }
+      state.curveDraft = null;
+      previewLayer.clear();
+      return;
+    }
+
+    if (state.tool === 'path' && state.drawingPath) {
+      state.drawingPath.dragIdx = -1;
+      state.drawingPath.dragStart = null;
+      return;
+    }
+
+    if (!state.drag) return;
+
+    if (state.drag.type === 'create') {
+      const node = state.drag.previewNode;
+      if (node) {
+        const bbox = node.bbox();
+        node.remove();
+        if (bbox.width >= 1 || bbox.height >= 1) {
+          const { start, tool } = state.drag;
+          const p = state.mouse || start;
+          let x = Math.min(start.x, p.x), y = Math.min(start.y, p.y);
+          let w = Math.abs(p.x - start.x), h = Math.abs(p.y - start.y);
+          let newShape = null;
+          switch (tool) {
+            case 'rect':    newShape = createShape('rect', { x, y, w, h }); break;
+            case 'circle':  newShape = createShape('circle', { cx: x + w / 2, cy: y + h / 2, r: Math.min(w, h) / 2 }); break;
+            case 'ellipse': newShape = createShape('ellipse', { cx: x + w / 2, cy: y + h / 2, rx: w / 2, ry: h / 2 }); break;
+            case 'line':    newShape = createShape('line', { x1: start.x, y1: start.y, x2: p.x, y2: p.y }); break;
+          }
+          if (newShape) { maybeMirror(newShape); selectShape(newShape.id); }
+        }
+      }
+      state.drag = null;
+      return;
+    }
+
+    if (state.drag.type === 'move' || state.drag.type === 'vertex' || state.drag.type === 'path-ctrl') {
+      renderInspector();
+      scheduleCodeUpdate();
+    }
+    state.drag = null;
+  }
+
+  // ===== 键盘 =====
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+
+    if (e.key === 'Escape') {
+      if (state.pickingColor) { state.pickingColor = false; updatePickBtn(); return; }
+      if (state.curveDraft) { state.curveDraft = null; previewLayer.clear(); return; }
+      if (state.drawingPath) { state.drawingPath = null; previewLayer.clear(); }
+      else if (state.drawingPoints.length > 0) { state.drawingPoints = []; previewLayer.clear(); }
+      else if (state.selectedId >= 0) selectShape(-1);
+    } else if (e.key === 'Enter') {
+      if (state.tool === 'path' && state.drawingPath) finishPath(false);
+      else if (state.tool === 'polygon' || state.tool === 'polyline' || state.tool === 'fit') finishDrawing();
+    } else if (e.key === 'Backspace' && state.drawingPath && state.drawingPath.nodes.length > 0) {
+      e.preventDefault();
+      state.drawingPath.nodes.pop();
+      renderPathPreview(state.mouse);
+    } else if (e.key === 'Backspace' && state.drawingPoints.length > 0) {
+      e.preventDefault();
+      state.drawingPoints.pop();
+      renderPreview(null);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId >= 0) {
+      deleteSelected();
+    }
+  });
+
+  // ===== 完成绘制 =====
+  function finishDrawing() {
+    const minPts = state.tool === 'fit' ? 3 : 2;
+    if (state.drawingPoints.length < minPts) {
+      state.drawingPoints = [];
+      previewLayer.clear();
+      return;
+    }
+    const points = state.drawingPoints.map(p => [p[0], p[1]]);
+    let newShape = null;
+    if (state.tool === 'polygon') {
+      newShape = createShape('polygon', { points });
+    } else if (state.tool === 'polyline') {
+      newShape = createShape('polyline', { points });
+    } else if (state.tool === 'fit') {
+      // 用 Catmull-Rom 样条拟合出一串三次贝塞尔，围成闭合图形
+      const nodes = fitClosedNodes(points);
+      newShape = createShape('path', { nodes, closed: true });
+    }
+    if (newShape) { maybeMirror(newShape); selectShape(newShape.id); }
+    state.drawingPoints = [];
+    previewLayer.clear();
+  }
+
+  function finishPath(closed) {
+    const dp = state.drawingPath;
+    if (!dp || dp.nodes.length < 2) { state.drawingPath = null; previewLayer.clear(); return; }
+    const newShape = createShape('path', { nodes: dp.nodes, closed });
+    if (newShape) { maybeMirror(newShape); selectShape(newShape.id); }
+    state.drawingPath = null;
+    previewLayer.clear();
+  }
+
+  // ===== 工具栏 =====
+  document.querySelectorAll('[data-tool]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-tool]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const newTool = btn.dataset.tool;
+      if (newTool !== 'path' && state.drawingPath) finishPath(false);
+      if (newTool !== 'curve' && state.curveDraft) { state.curveDraft = null; previewLayer.clear(); }
+      if (newTool !== 'polygon' && newTool !== 'polyline' && newTool !== 'fit') {
+        state.drawingPoints = [];
+        previewLayer.clear();
+      }
+      state.tool = newTool;
+    });
+  });
+
+  // ===== 画布尺寸 =====
+  const sizeSel = document.getElementById('canvas-size');
+  const wInput = document.getElementById('canvas-w');
+  const hInput = document.getElementById('canvas-h');
+
+  function updateSizeUI() {
+    if (document.activeElement !== wInput) wInput.value = state.w;
+    if (document.activeElement !== hInput) hInput.value = state.h;
+    const key = state.w + 'x' + state.h;
+    const has = Array.from(sizeSel.options).some(o => o.value === key);
+    sizeSel.value = has ? key : 'custom';
+  }
+
+  function applySizeInputs() {
+    const w = Math.max(1, Math.min(4096, Math.round(+wInput.value || state.w)));
+    const h = Math.max(1, Math.min(4096, Math.round(+hInput.value || state.h)));
+    setSize(w, h);
+    scheduleCodeUpdate();
+  }
+
+  wInput.addEventListener('change', applySizeInputs);
+  hInput.addEventListener('change', applySizeInputs);
+  wInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wInput.blur(); } });
+  hInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); hInput.blur(); } });
+
+  sizeSel.addEventListener('change', e => {
+    const v = e.target.value;
+    if (v === 'custom') return;
+    const parts = v.split('x').map(Number);
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      setSize(parts[0], parts[1]);
+      scheduleCodeUpdate();
+    }
+  });
+
+  // ===== 缩放 =====
+  function applyZoom(z) {
+    state.zoom = z;
+    updateCanvasDisplaySize();
+    const sel = document.getElementById('canvas-zoom');
+    sel.value = String(z);
+    if (sel.value !== String(z)) {
+      // 不在预设列表中，临时补一个选项
+      let opt = sel.querySelector('option[data-custom]');
+      if (!opt) {
+        opt = document.createElement('option');
+        opt.dataset.custom = '1';
+        sel.appendChild(opt);
+      }
+      opt.value = String(z);
+      opt.textContent = Math.round(z * 100) + '%';
+      sel.value = String(z);
+    }
+  }
+
+  document.getElementById('canvas-zoom').addEventListener('change', e => applyZoom(+e.target.value));
+  document.getElementById('btn-zoom-reset').addEventListener('click', () => {
+    applyZoom(1);
+    canvasWrap.scrollLeft = 0;
+    canvasWrap.scrollTop = 0;
+  });
+
+  document.getElementById('grid-step').addEventListener('change', e => {
+    state.gridStep = +e.target.value;
+    renderGrid();
+  });
+
+  document.getElementById('snap').addEventListener('change', e => {
+    state.snap = Math.max(1, Math.round(+e.target.value));
+    e.target.value = state.snap;
+  });
+
+  // ===== 面板宽度拖拽 =====
+  function makeResizer(el, target, dir, resetWidth) {
+    let startX = 0, startW = 0, active = false;
+
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      active = true;
+      startX = e.clientX;
+      startW = target.getBoundingClientRect().width;
+      el.classList.add('dragging');
+      document.body.classList.add('resizing');
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    el.addEventListener('pointermove', e => {
+      if (!active) return;
+      const dx = e.clientX - startX;
+      let w = dir === 'left' ? startW + dx : startW - dx;
+      const maxW = Math.max(180, window.innerWidth - 260);
+      w = Math.max(140, Math.min(maxW, w));
+      target.style.width = Math.round(w) + 'px';
+    });
+
+    const endDrag = e => {
+      if (!active) return;
+      active = false;
+      el.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+
+    el.addEventListener('dblclick', () => {
+      target.style.width = resetWidth + 'px';
+    });
+  }
+
+  makeResizer(document.getElementById('resizer-left'), document.getElementById('toolbar'), 'left', 200);
+  makeResizer(document.getElementById('resizer-right'), document.getElementById('inspector'), 'right', 340);
+
+  // ===== 标签页 =====
+  document.querySelectorAll('#inspector-tabs .tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#inspector-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      if (btn.dataset.tab === 'code') {
+        if (document.activeElement !== svgCodeEl) updateCodePanel(true);
+      }
+    });
+  });
+
+  // ===== 对称模式 =====
+  const symVBtn = document.getElementById('sym-v');
+  const symHBtn = document.getElementById('sym-h');
+  function updateSymButtons() {
+    symVBtn.classList.toggle('sym-on', state.symmetry.v);
+    symHBtn.classList.toggle('sym-on', state.symmetry.h);
+    symVBtn.textContent = '垂直对称：' + (state.symmetry.v ? '开' : '关');
+    symHBtn.textContent = '水平对称：' + (state.symmetry.h ? '开' : '关');
+  }
+  symVBtn.addEventListener('click', () => { state.symmetry.v = !state.symmetry.v; updateSymButtons(); renderGrid(); });
+  symHBtn.addEventListener('click', () => { state.symmetry.h = !state.symmetry.h; updateSymButtons(); renderGrid(); });
+
+  document.getElementById('btn-apply-sym').addEventListener('click', () => {
+    if (!state.symmetry.v && !state.symmetry.h) { alert('请先开启垂直或水平对称'); return; }
+    const snapshot = state.shapes.slice();
+    snapshot.forEach(s => {
+      if (state.symmetry.v) createMirrored(s, 'v');
+      if (state.symmetry.h) createMirrored(s, 'h');
+    });
+    renderInspector();
+    scheduleCodeUpdate();
+  });
+
+  // ===== 图层排序（同父容器内）=====
+  function updateLayerButtons() {
+    const hasSel = state.selectedId >= 0;
+    ['btn-layer-front', 'btn-layer-up', 'btn-layer-down', 'btn-layer-back'].forEach(id => {
+      document.getElementById(id).disabled = !hasSel;
+    });
+  }
+
+  function moveLayer(dir) {
+    const shape = getShape(state.selectedId);
+    if (!shape) return;
+    const n = shape.node.node;
+    const parent = n.parentNode;
+    if (!parent) return;
+
+    if (dir === 'up') {
+      const next = n.nextElementSibling;
+      if (next && !next.hasAttribute('data-editor-layer')) {
+        parent.insertBefore(next, n);
+      }
+    } else if (dir === 'down') {
+      const prev = n.previousElementSibling;
+      if (prev && !prev.hasAttribute('data-editor-layer')) {
+        parent.insertBefore(n, prev);
+      }
+    } else if (dir === 'front') {
+      if (parent === previewLayer.node.parentNode) {
+        parent.insertBefore(n, previewLayer.node);
+      } else {
+        parent.appendChild(n);
+      }
+    } else if (dir === 'back') {
+      if (parent === previewLayer.node.parentNode) {
+        const afterGrid = gridLayer.node.nextSibling;
+        if (afterGrid) parent.insertBefore(n, afterGrid);
+        else parent.appendChild(n);
+      } else {
+        const first = parent.firstChild;
+        if (first) parent.insertBefore(n, first);
+        else parent.appendChild(n);
+      }
+    }
+    scheduleCodeUpdate();
+  }
+
+  document.getElementById('btn-layer-front').addEventListener('click', () => moveLayer('front'));
+  document.getElementById('btn-layer-up').addEventListener('click', () => moveLayer('up'));
+  document.getElementById('btn-layer-down').addEventListener('click', () => moveLayer('down'));
+  document.getElementById('btn-layer-back').addEventListener('click', () => moveLayer('back'));
+
+  // ===== 轴对称 =====
+  const mirrorVBtn = document.getElementById('btn-mirror-v');
+  const mirrorHBtn = document.getElementById('btn-mirror-h');
+
+  function updateMirrorButtons() {
+    const hasSel = state.selectedId >= 0;
+    mirrorVBtn.disabled = !hasSel;
+    mirrorHBtn.disabled = !hasSel;
+  }
+
+  mirrorVBtn.addEventListener('click', () => {
+    const shape = getShape(state.selectedId);
+    if (!shape) return;
+    createMirrored(shape, 'v');
+    renderInspector();
+    scheduleCodeUpdate();
+  });
+
+  mirrorHBtn.addEventListener('click', () => {
+    const shape = getShape(state.selectedId);
+    if (!shape) return;
+    createMirrored(shape, 'h');
+    renderInspector();
+    scheduleCodeUpdate();
+  });
+
+  // ===== 颜色 =====
+  const fillInput = document.getElementById('fill');
+  const fillCode  = document.getElementById('fill-code');
+
+  fillInput.addEventListener('input', e => {
+    state.fill = e.target.value.toLowerCase();
+    fillCode.value = state.fill;
+    const shape = getShape(state.selectedId);
+    if (shape) applyColorToShape(shape, state.fill);
+    scheduleCodeUpdate();
+  });
+
+  fillCode.addEventListener('input', e => {
+    let v = e.target.value.trim().toLowerCase();
+    if (!v.startsWith('#')) v = '#' + v;
+    if (/^#[0-9a-f]{6}$/.test(v)) {
+      state.fill = v;
+      fillInput.value = v;
+      const shape = getShape(state.selectedId);
+      if (shape) applyColorToShape(shape, v);
+      scheduleCodeUpdate();
+    }
+  });
+  fillCode.addEventListener('blur', () => { fillCode.value = state.fill; });
+
+  document.getElementById('btn-copy-color').addEventListener('click', async () => {
+    const shape = getShape(state.selectedId);
+    const color = shape ? normalizeColor(getShapeColor(shape)) : state.fill;
+    state.clipColor = color;
+    try { await navigator.clipboard.writeText(color); } catch (_) {}
+    const btn = document.getElementById('btn-copy-color');
+    const orig = btn.textContent;
+    btn.textContent = '已复制';
+    setTimeout(() => btn.textContent = orig, 700);
+  });
+
+  document.getElementById('btn-paste-color').addEventListener('click', () => {
+    if (!state.clipColor) { alert('剪贴板为空，请先复制颜色'); return; }
+    const shape = getShape(state.selectedId);
+    if (!shape) { alert('请先选中一个图形'); return; }
+    applyColorToShape(shape, state.clipColor);
+    setFill(state.clipColor);
+    renderHandles();
+    scheduleCodeUpdate();
+  });
+
+  const pickBtn = document.getElementById('btn-pick-color');
+  function updatePickBtn() {
+    pickBtn.classList.toggle('sym-on', state.pickingColor);
+    pickBtn.textContent = state.pickingColor ? '点击画布取色…' : '吸取背景色';
+    svgNode.style.cursor = state.pickingColor ? 'crosshair' : '';
+  }
+  pickBtn.addEventListener('click', () => {
+    if (!state.bgCtx) { alert('请先导入背景图'); return; }
+    state.pickingColor = !state.pickingColor;
+    updatePickBtn();
+  });
+
+  document.getElementById('opacity').addEventListener('input', e => {
+    state.opacity = +e.target.value;
+    const shape = getShape(state.selectedId);
+    if (shape) {
+      shape.node.attr('opacity', state.opacity);
+    }
+    scheduleCodeUpdate();
+  });
+
+  // ===== 背景图 =====
+  const bgFlipXBtn = document.getElementById('btn-bg-flip-x');
+  const bgFlipYBtn = document.getElementById('btn-bg-flip-y');
+
+  function updateBgButtons() {
+    const has = !!state.bgEl;
+    bgFlipXBtn.classList.toggle('sym-on', state.bgFlipX);
+    bgFlipYBtn.classList.toggle('sym-on', state.bgFlipY);
+    bgFlipXBtn.style.opacity = has ? '' : '0.55';
+    bgFlipYBtn.style.opacity = has ? '' : '0.55';
+    bgFlipXBtn.textContent = '水平翻转（左右）：' + (state.bgFlipX ? '开' : '关');
+    bgFlipYBtn.textContent = '垂直翻转（上下）：' + (state.bgFlipY ? '开' : '关');
+  }
+
+  bgFlipXBtn.addEventListener('click', () => {
+    if (!state.bgEl) { alert('请先导入背景图'); return; }
+    state.bgFlipX = !state.bgFlipX;
+    applyBgTransform();
+    rebuildBgCanvas();
+    updateBgButtons();
+  });
+
+  bgFlipYBtn.addEventListener('click', () => {
+    if (!state.bgEl) { alert('请先导入背景图'); return; }
+    state.bgFlipY = !state.bgFlipY;
+    applyBgTransform();
+    rebuildBgCanvas();
+    updateBgButtons();
+  });
+
+  document.getElementById('btn-bg-import').addEventListener('click', () => {
+    document.getElementById('bg-input').click();
+  });
+  document.getElementById('btn-bg-clear').addEventListener('click', () => {
+    if (state.bgEl) { state.bgEl.remove(); state.bgEl = null; }
+    if (state.bgFrameEl) { state.bgFrameEl.remove(); state.bgFrameEl = null; }
+    state.bgImg = null;
+    state.bgCanvas = null;
+    state.bgCtx = null;
+    state.bgFlipX = false;
+    state.bgFlipY = false;
+    if (state.pickingColor) { state.pickingColor = false; updatePickBtn(); }
+    updateBgButtons();
+  });
+  document.getElementById('bg-input').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const dataURL = ev.target.result;
+      if (state.bgEl) state.bgEl.remove();
+      if (state.bgFrameEl) { state.bgFrameEl.remove(); state.bgFrameEl = null; }
+      state.bgEl = bgLayer.image(dataURL).size(state.w, state.h).move(0, 0);
+      state.bgEl.attr('preserveAspectRatio', 'xMidYMid meet');
+      applyBgTransform();
+      updateBgButtons();
+      const img = new Image();
+      img.onload = () => {
+        state.bgImg = img;
+        rebuildBgCanvas();
+        renderBgFrame();
+      };
+      img.src = dataURL;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  });
+
+  document.getElementById('btn-delete').addEventListener('click', deleteSelected);
+
+  document.getElementById('btn-clear').addEventListener('click', () => {
+    if (!state.shapes.length) return;
+    if (!confirm('确定清空所有形状？')) return;
+    clearUserElements();
+    selectShape(-1);
+    scheduleCodeUpdate();
+  });
+
+  // ===== 清空用户元素 =====
+  function clearUserElements() {
+    const toRemove = [];
+    for (const child of svgNode.childNodes) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        if (!child.hasAttribute('data-editor-layer')) toRemove.push(child);
+      } else if (child.nodeType === Node.COMMENT_NODE) {
+        toRemove.push(child);
+      } else if (child.nodeType === Node.TEXT_NODE && child.nodeValue.trim()) {
+        toRemove.push(child);
+      }
+    }
+    toRemove.forEach(n => n.remove());
+    state.shapes = [];
+    state.selectedId = -1;
+  }
+
+  // ===== 序列化 DOM 为 SVG 字符串 =====
+  function escapeXml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function serializeNode(node, indent) {
+    if (!indent) indent = '  ';
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.nodeValue.trim()) return '';
+      return indent + node.nodeValue.trim();
+    }
+    if (node.nodeType === Node.COMMENT_NODE) {
+      return indent + '<!--' + node.nodeValue + '-->';
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+    const el = node;
+    if (el.hasAttribute('data-editor-layer')) return '';
+
+    const tag = el.tagName;
+    const attrs = [];
+    for (const attr of el.attributes) {
+      if (attr.name === 'data-shape-id' || attr.name === 'data-shape-type') continue;
+      attrs.push(`${attr.name}="${escapeXml(attr.value)}"`);
+    }
+    const attrStr = attrs.length ? ' ' + attrs.join(' ') : '';
+
+    const childParts = [];
+    for (const child of el.childNodes) {
+      const s = serializeNode(child, indent + '  ');
+      if (s) childParts.push(s);
+    }
+
+    if (childParts.length === 0) {
+      return `${indent}<${tag}${attrStr}/>`;
+    }
+    return `${indent}<${tag}${attrStr}>\n${childParts.join('\n')}\n${indent}</${tag}>`;
+  }
+
+  function buildSVGString() {
+    const W = state.w, H = state.h;
+    const innerParts = [];
+    for (const child of svgNode.childNodes) {
+      const s = serializeNode(child);
+      if (s) innerParts.push(s);
+    }
+    const inner = innerParts.join('\n');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">\n${inner}\n</svg>`;
+  }
+
+  // ===== SVG 代码 <-> 画布 双向同步 =====
+  function setCodeStatus(text, cls) {
+    codeStatusEl.textContent = text;
+    codeStatusEl.className = cls || '';
+  }
+
+  function scheduleCodeUpdate() {
+    if (state.codeApplying) return;
+    state.codeDirty = true;
+  }
+
+  function updateCodePanel(force) {
+    if (!force && document.activeElement === svgCodeEl) return;
+    svgCodeEl.value = buildSVGString();
+    setCodeStatus('已同步', 'ok');
+  }
+
+  function codeLoop() {
+    if (state.codeDirty) {
+      state.codeDirty = false;
+      if (document.activeElement !== svgCodeEl) updateCodePanel();
+      else state.codeDirty = true;
+    }
+    requestAnimationFrame(codeLoop);
+  }
+  requestAnimationFrame(codeLoop);
+
+  // ===== 解析并重建画布（支持 <g> 嵌套、id、use、defs 等） =====
+  function importElement(el, parentNode, refNode) {
+    const svgNS = SVG_NS;
+
+    if (el.nodeType === Node.COMMENT_NODE) {
+      const c = document.createComment(el.nodeValue);
+      if (refNode) parentNode.insertBefore(c, refNode);
+      else parentNode.appendChild(c);
+      return;
+    }
+    if (el.nodeType === Node.TEXT_NODE) return;
+    if (el.nodeType !== Node.ELEMENT_NODE) return;
+
+    const tag = el.tagName.toLowerCase();
+
+    if (SHAPE_TAGS.indexOf(tag) !== -1) {
+      const domNode = document.importNode(el, true);
+      domNode.removeAttribute('data-shape-id');
+      domNode.removeAttribute('data-shape-type');
+      if (refNode) parentNode.insertBefore(domNode, refNode);
+      else parentNode.appendChild(domNode);
+      registerShape(domNode, tag);
+      return;
+    }
+
+    if (tag === 'g') {
+      const newG = document.createElementNS(svgNS, 'g');
+      for (const attr of el.attributes) {
+        if (attr.name === 'data-shape-id' || attr.name === 'data-shape-type') continue;
+        if (attr.name === 'data-editor-layer') continue;
+        newG.setAttribute(attr.name, attr.value);
+      }
+      if (refNode) parentNode.insertBefore(newG, refNode);
+      else parentNode.appendChild(newG);
+      for (const child of el.childNodes) {
+        importElement(child, newG, null);
+      }
+      return;
+    }
+
+    if (RAW_CONTAINERS.indexOf(tag) !== -1) {
+      const imported = document.importNode(el, true);
+      if (refNode) parentNode.insertBefore(imported, refNode);
+      else parentNode.appendChild(imported);
+      return;
+    }
+
+    const imported = document.importNode(el, true);
+    if (refNode) parentNode.insertBefore(imported, refNode);
+    else parentNode.appendChild(imported);
+  }
+
+  function parseAndRebuild(rawText, updateViewBox) {
+    let doc = new DOMParser().parseFromString(rawText, 'image/svg+xml');
+    let svgRoot = doc.querySelector('svg');
+    const hasError = doc.querySelector('parsererror');
+
+    if (hasError || !svgRoot) {
+      const wrapped = `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="${state.w}" height="${state.h}" viewBox="0 0 ${state.w} ${state.h}">${rawText}</svg>`;
+      doc = new DOMParser().parseFromString(wrapped, 'image/svg+xml');
+      if (doc.querySelector('parsererror')) {
+        throw new Error('XML 语法错误');
+      }
+      svgRoot = doc.querySelector('svg');
+      if (!svgRoot) throw new Error('未找到 <svg> 根节点');
+    }
+
+    if (updateViewBox) {
+      let tw = 0, th = 0;
+
+      const vb = svgRoot.getAttribute('viewBox');
+      if (vb) {
+        const parts = vb.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+          tw = Math.round(parts[2]);
+          th = Math.round(parts[3]);
+        }
+      }
+      if (!tw || !th) {
+        const aw = parseFloat(svgRoot.getAttribute('width'));
+        const ah = parseFloat(svgRoot.getAttribute('height'));
+        if (aw > 0) tw = Math.round(aw);
+        if (ah > 0) th = Math.round(ah);
+      }
+      if (tw > 0 && th > 0 && (tw !== state.w || th !== state.h)) {
+        state.w = tw;
+        state.h = th;
+        draw.viewbox(0, 0, tw, th);
+        if (state.bgEl) {
+          state.bgEl.size(tw, th).move(0, 0);
+          applyBgTransform();
+        }
+        rebuildBgCanvas();
+        renderBgFrame();
+        renderGrid();
+        updateCanvasDisplaySize();
+        updateSizeUI();
+      }
+    }
+
+    // 清空现有用户元素
+    clearUserElements();
+
+    // 遍历 svgRoot 的子节点，全部导入
+    const parent = previewLayer.node.parentNode;
+    const ref = previewLayer.node;
+    for (const child of svgRoot.childNodes) {
+      importElement(child, parent, ref);
+    }
+
+    renderHandles();
+    renderInspector();
+    updateMirrorButtons();
+    updateLayerButtons();
+  }
+
+  // ===== 用户编辑代码 =====
+  svgCodeEl.addEventListener('input', () => {
+    setCodeStatus('编辑中…', 'syncing');
+    svgCodeEl.classList.remove('error');
+    clearTimeout(state.codeInputTimer);
+    state.codeInputTimer = setTimeout(() => {
+      applyCodeFromEditor();
+    }, 500);
+  });
+
+  function applyCodeFromEditor() {
+    const rawText = svgCodeEl.value;
+    const selStart = svgCodeEl.selectionStart;
+    const selEnd = svgCodeEl.selectionEnd;
+    const scrollTop = svgCodeEl.scrollTop;
+
+    state.codeApplying = true;
+    try {
+      parseAndRebuild(rawText, true);
+      svgCodeEl.classList.remove('error');
+      setCodeStatus('已同步', 'ok');
+      state.lastErrorMsg = '';
+    } catch (err) {
+      svgCodeEl.classList.add('error');
+      setCodeStatus('错误：' + err.message, 'err');
+      state.lastErrorMsg = err.message;
+    } finally {
+      state.codeApplying = false;
+    }
+
+    if (document.activeElement === svgCodeEl) {
+      try {
+        svgCodeEl.selectionStart = selStart;
+        svgCodeEl.selectionEnd = selEnd;
+      } catch (_) {}
+      svgCodeEl.scrollTop = scrollTop;
+    }
+  }
+
+  svgCodeEl.addEventListener('blur', () => {
+    clearTimeout(state.codeInputTimer);
+    if (state.lastErrorMsg) return;
+    state.codeDirty = false;
+    svgCodeEl.value = buildSVGString();
+    setCodeStatus('已同步', 'ok');
+  });
+
+  // ===== 导出 =====
+  document.getElementById('btn-export').addEventListener('click', () => {
+    const svgStr = buildSVGString();
+    const blob = new Blob([svgStr], { type: 'image/svg+xml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `shape_${state.w}x${state.h}.svg`; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  // ===== 导入 =====
+  document.getElementById('btn-import').addEventListener('click', () => {
+    document.getElementById('file-input').click();
+  });
+
+  document.getElementById('file-input').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        parseAndRebuild(reader.result, true);
+        state.codeDirty = false;
+        svgCodeEl.value = buildSVGString();
+        setCodeStatus('已同步', 'ok');
+      } catch (err) {
+        alert('解析 SVG 失败：' + err.message);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  });
+
+  // ===== 事件绑定 =====
+  svgNode.addEventListener('pointerdown', onPointerDown);
+  svgNode.addEventListener('pointermove', onPointerMove);
+  svgNode.addEventListener('pointerup', onPointerUp);
+  svgNode.addEventListener('pointercancel', onPointerUp);
+  svgNode.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (state.pickingColor) { state.pickingColor = false; updatePickBtn(); return; }
+    if (state.tool === 'curve' && state.curveDraft) { state.curveDraft = null; previewLayer.clear(); return; }
+    if (state.tool === 'path' && state.drawingPath) finishPath(false);
+    else if ((state.tool === 'polygon' || state.tool === 'polyline' || state.tool === 'fit')
+             && state.drawingPoints.length >= 2) finishDrawing();
+  });
+
+  // 初始化
+  updateSymButtons();
+  updateMirrorButtons();
+  updateLayerButtons();
+  updateBgButtons();
+  updatePickBtn();
+  syncColorUI();
+  renderInspector();
+  updateCanvasDisplaySize();
+  updateSizeUI();
+  updateCodePanel(true);
+  setCodeStatus('已同步', 'ok');
+})();
+</script>
+</body>
+</html>
